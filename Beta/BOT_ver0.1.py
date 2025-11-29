@@ -1,0 +1,176 @@
+from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
+from telethon import TelegramClient
+from datetime import datetime, timedelta
+import os
+
+# Вставьте свои значения api_id, api_hash и токен бота
+api_id = 24033648
+api_hash = 'f8c14a885e90e052b7b0a0c7a8e52492'
+bot_token = '7337912720:AAGVy-9gY9CqefCmgO4QavDzaRYNsAkhIR0'
+channel_username = 'bdufstecru'
+
+# Создаем клиент Telethon
+client = TelegramClient('session_name', api_id, api_hash)
+
+# Функция для получения сообщений за последние N дней
+async def fetch_messages_by_date(days):
+    await client.start()
+    channel = await client.get_entity(channel_username)
+    messages = []
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=days)
+
+    async for message in client.iter_messages(channel, offset_date=end_date):
+        message_date_naive = message.date.replace(tzinfo=None)
+        start_date_naive = start_date.replace(tzinfo=None)
+        if message_date_naive < start_date_naive:
+            break
+        messages.append(message)
+
+    return messages
+
+# Сохранение сообщений в текстовом файле
+def save_messages_to_file(messages, filename):
+    with open(filename, 'w', encoding='utf-8') as f:
+        for msg in messages:
+            f.write(f"{msg.date.strftime('%Y-%m-%d %H:%M:%S')} - {msg.text}\n")
+            f.write("\n" + "-" * 200 + "\n")
+
+# Функция для фильтрации сообщений по технологиям
+def filter_messages_by_technologies(messages, technologies):
+    filtered_messages = []
+    for msg in messages:
+        if any(tech.lower() in msg.text.lower().split('\n')[0] for tech in technologies):
+            filtered_messages.append(msg)
+    return filtered_messages
+
+# Функция для отображения главного меню
+async def show_main_menu(update: Update):
+    reply_markup = ReplyKeyboardMarkup([['Создать новый проект', 'Выбрать существующий проект']], one_time_keyboard=True)
+    await update.message.reply_text("Выберите действие:", reply_markup=reply_markup)
+
+# Функция для отображения меню проекта
+async def show_project_menu(update: Update):
+    reply_markup = ReplyKeyboardMarkup([['Переименовать проект', 'Изменить список технологий', 'Вывести список уязвимостей']], one_time_keyboard=True)
+    await update.message.reply_text("Выберите действие с проектом:", reply_markup=reply_markup)
+
+# Обработчик команды /start
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Приветственное сообщение
+    welcome_message = "Здравствуйте, данный бот был реализован в рамках хакатона ГОРОД IT, кейс компании 'ИнфоТеКС'."
+    await update.message.reply_text(welcome_message)
+    await show_main_menu(update)
+
+# Обработчик текста после команды /start
+async def handle_project_selection(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.message.from_user.id
+    user_folder = f"user_data/{user_id}"
+    os.makedirs(user_folder, exist_ok=True)  # Создаем папку пользователя, если не существует
+    user_input = update.message.text
+
+    # Если пользователь выбирает создать новый проект
+    if user_input == 'Создать новый проект':
+        await update.message.reply_text("Введите имя для нового проекта:", reply_markup=ReplyKeyboardRemove())
+        context.user_data['creating_project'] = True
+        return
+
+    # Если пользователь выбирает существующий проект
+    elif user_input == 'Выбрать существующий проект':
+        projects = [f.replace('.txt', '') for f in os.listdir(user_folder) if f.endswith('.txt')]
+        if projects:
+            reply_markup = ReplyKeyboardMarkup([[project] for project in projects], one_time_keyboard=True)
+            await update.message.reply_text("Выберите проект для работы:", reply_markup=reply_markup)
+        else:
+            await update.message.reply_text("У вас еще нет проектов. Введите имя для нового проекта:")
+            context.user_data['creating_project'] = True  # Переключаем состояние для создания проекта
+        return
+
+    # Если пользователь вводит имя нового проекта
+    if context.user_data.get('creating_project'):
+        context.user_data['new_project_name'] = user_input
+        await update.message.reply_text("Введите технологии через запятую, используемые в проекте:")
+        context.user_data['creating_project'] = False
+        context.user_data['adding_technologies'] = True
+        return
+
+    # Если пользователь вводит технологии для нового проекта
+    if context.user_data.get('adding_technologies'):
+        technologies = [tech.strip() for tech in user_input.split(',')]
+        project_name = context.user_data['new_project_name']
+        filename = os.path.join(user_folder, f"{project_name}.txt")
+        with open(filename, 'w', encoding='utf-8') as f:
+            f.write(','.join(technologies))
+        await update.message.reply_text(f"Проект '{project_name}' создан с технологиями: {', '.join(technologies)}.")
+        context.user_data['adding_technologies'] = False
+        await show_main_menu(update)
+        return
+
+    # Если пользователь выбирает проект
+    if user_input in [f.replace('.txt', '') for f in os.listdir(user_folder) if f.endswith('.txt')]:
+        context.user_data['selected_project'] = user_input
+        await update.message.reply_text(f"Вы выбрали проект '{user_input}'.")
+        await show_project_menu(update)
+        return
+
+    # Обработка выбора действия над проектом
+    if context.user_data.get('selected_project'):
+        project_name = context.user_data['selected_project']
+        if user_input == 'Переименовать проект':
+            await update.message.reply_text("Введите новое имя для проекта:")
+            context.user_data['renaming_project'] = True
+        elif user_input == 'Изменить список технологий':
+            await update.message.reply_text("Введите новый список технологий через запятую:")
+            context.user_data['editing_technologies'] = True
+        elif user_input == 'Вывести список уязвимостей':
+            filename = os.path.join(user_folder, f"{project_name}.txt")
+            with open(filename, 'r', encoding='utf-8') as f:
+                technologies = [tech.strip() for tech in f.read().split(',')]
+            messages = await fetch_messages_by_date(30)  # Получаем сообщения за последние 30 дней
+            filtered_messages = filter_messages_by_technologies(messages, technologies)
+            if filtered_messages:
+                await update.message.reply_text(f"Найдено {len(filtered_messages)} сообщений с уязвимостями.")
+                save_messages_to_file(filtered_messages, 'filtered_messages.txt')
+                await context.bot.send_document(chat_id=update.effective_chat.id, document=open('filtered_messages.txt', 'rb'))
+                os.remove('filtered_messages.txt')
+            else:
+                await update.message.reply_text("Уязвимости по заданным технологиям не найдены.")
+            await show_project_menu(update)
+        return
+
+    # Обработка переименования проекта
+    if context.user_data.get('renaming_project'):
+        new_project_name = user_input
+        old_project_name = context.user_data['selected_project']
+        os.rename(os.path.join(user_folder, f"{old_project_name}.txt"), os.path.join(user_folder, f"{new_project_name}.txt"))
+        context.user_data['selected_project'] = new_project_name
+        await update.message.reply_text(f"Проект переименован в '{new_project_name}'.")
+        context.user_data['renaming_project'] = False
+        await show_project_menu(update)
+        return
+
+    # Обработка изменения списка технологий
+    if context.user_data.get('editing_technologies'):
+        new_technologies = [tech.strip() for tech in user_input.split(',')]
+        project_name = context.user_data['selected_project']
+        filename = os.path.join(user_folder, f"{project_name}.txt")
+        with open(filename, 'w', encoding='utf-8') as f:
+            f.write(','.join(new_technologies))
+        await update.message.reply_text(f"Список технологий для проекта '{project_name}' обновлен.")
+        context.user_data['editing_technologies'] = False
+        await show_project_menu(update)
+        return
+
+def main():
+    # Создаем приложение бота
+    application = ApplicationBuilder().token(bot_token).build()
+
+    # Регистрируем обработчики команд
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_project_selection))
+
+    # Запускаем бота
+    application.run_polling()
+
+if __name__ == "__main__":
+    main()
